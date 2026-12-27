@@ -8,6 +8,8 @@ The application combines expense tracking, interactive dashboards, investment po
 
 All financial records are maintained in local SQLite database files, allowing users to manage separate personal, family, or financial-year profiles.
 
+👉 [View extended documentation: (includes additional details; some topics may overlap with this README)](https://dghorai.github.io/arthkosh-tracker/)
+
 ---
 
 ## ✨ Key Features
