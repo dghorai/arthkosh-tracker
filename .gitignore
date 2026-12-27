@@ -221,3 +221,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Others
+.venv/
+artifacts/*.db
+artifacts/*.sqlite*
+*.db
+*.sqlite
+*.sqlite3
+tmp/
