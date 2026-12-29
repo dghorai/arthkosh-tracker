@@ -8,7 +8,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from .config import CURRENCY_SYMBOL, DEFAULT_DB_PATH
+from .config import CURRENCY_SYMBOL
 
 
 DEFAULT_PRIMARY_CATEGORIES = [
@@ -58,12 +58,12 @@ def get_icon_for_category(primary_category: str) -> str:
     return CATEGORY_ICONS.get(primary_category, "🏷️")
 
 
-def get_connection(read_only: bool = True) -> sqlite3.Connection:
+def get_connection(read_only: bool = True, db_path: str | Path = None) -> sqlite3.Connection:
     """Create a SQLite connection to expenses.db."""
-    if read_only and DEFAULT_DB_PATH.exists():
-        uri = f"{DEFAULT_DB_PATH.resolve().as_uri()}?mode=ro"
+    if read_only and db_path.exists():
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
         return sqlite3.connect(uri, uri=True, check_same_thread=False)
-    return sqlite3.connect(DEFAULT_DB_PATH, check_same_thread=False)
+    return sqlite3.connect(db_path, check_same_thread=False)
 
 
 def table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
@@ -88,13 +88,13 @@ def _expense_category_expr(conn: sqlite3.Connection) -> str:
     return "category"
 
 
-def load_primary_categories() -> list[str]:
+def load_primary_categories(db_path: str | Path = None) -> list[str]:
     """Load primary categories from primary_categories and expenses.primary_category."""
-    if not DEFAULT_DB_PATH.exists():
+    if not db_path.exists():
         return DEFAULT_PRIMARY_CATEGORIES.copy()
 
     primary_categories: list[str] = []
-    with get_connection(read_only=True) as conn:
+    with get_connection(read_only=True, db_path=db_path) as conn:
         if table_exists(conn, "primary_categories"):
             rows = conn.execute("SELECT name FROM primary_categories ORDER BY rowid").fetchall()
             primary_categories.extend([r[0] for r in rows if r and r[0]])
@@ -115,13 +115,13 @@ def load_primary_categories() -> list[str]:
     return primary_categories if primary_categories else DEFAULT_PRIMARY_CATEGORIES.copy()
 
 
-def get_date_bounds() -> tuple:
+def get_date_bounds(db_path: str | Path = None) -> tuple:
     """Get min and max dates from the expenses table in SQLite, defaulting to today."""
     today = pd.to_datetime("today").date()
-    if not DEFAULT_DB_PATH.exists():
+    if not db_path.exists():
         return today, today
 
-    with get_connection(read_only=True) as conn:
+    with get_connection(read_only=True, db_path=db_path) as conn:
         if not table_exists(conn, "expenses"):
             return today, today
         row = conn.execute("SELECT MIN(date), MAX(date) FROM expenses").fetchone()
@@ -133,15 +133,15 @@ def get_date_bounds() -> tuple:
     return min_d, max_d
 
 
-def load_filtered_expenses(start_date, end_date) -> pd.DataFrame:
+def load_filtered_expenses(start_date, end_date, db_path: str | Path = None) -> pd.DataFrame:
     """Query expenses within [start_date, end_date] inclusive using Primary Category."""
     empty_df = pd.DataFrame(
         columns=["id", "Date", "Primary Category", "Description", "Amount"]
     )
-    if not DEFAULT_DB_PATH.exists():
+    if not db_path.exists():
         return empty_df
 
-    with get_connection(read_only=True) as conn:
+    with get_connection(read_only=True, db_path=db_path) as conn:
         if not table_exists(conn, "expenses"):
             return empty_df
         cat_col = _expense_category_expr(conn)
@@ -292,7 +292,7 @@ def render_charts(totals_df: pd.DataFrame, filtered_df: pd.DataFrame) -> None:
     st.altair_chart(trend_chart, width="stretch")
 
 
-def render_dashboard_tab(key_prefix: str = "dash") -> None:
+def render_dashboard_tab(key_prefix: str = "dash", db_path: str | Path = None) -> None:
     """Render the Expense Dashboard tab with top filter + spend row and 60/40 panels."""
     st.markdown(
         """
@@ -373,13 +373,13 @@ def render_dashboard_tab(key_prefix: str = "dash") -> None:
         unsafe_allow_html=True,
     )
 
-    if not DEFAULT_DB_PATH.exists():
+    if not db_path.exists():
         st.warning(
-            f"Database file `{DEFAULT_DB_PATH.name}` was not found yet. "
+            f"Database file `{db_path.name}` was not found yet. "
             "Add entries in the Expenses Table tab first to create and populate `expenses.db`."
         )
 
-    min_d, max_d = get_date_bounds()
+    min_d, max_d = get_date_bounds(db_path=db_path)
 
     # Top row: Start Date, End Date, and Total Spend stacked cleanly on one compact row
     d1_col, d2_col, total_col = st.columns([2.2, 2.2, 3.6], vertical_alignment="center")
@@ -414,8 +414,8 @@ def render_dashboard_tab(key_prefix: str = "dash") -> None:
         st.warning("Start Date is after End Date. Swapping dates for display.")
         start_date, end_date = end_date, start_date
 
-    primary_categories = load_primary_categories()
-    filtered_df = load_filtered_expenses(start_date, end_date)
+    primary_categories = load_primary_categories(db_path=db_path)
+    filtered_df = load_filtered_expenses(start_date, end_date, db_path=db_path)
     totals_df = build_primary_category_totals(primary_categories, filtered_df)
     grand_total = float(totals_df["Total"].sum()) if not totals_df.empty else 0.0
 
@@ -437,11 +437,7 @@ def render_dashboard_tab(key_prefix: str = "dash") -> None:
         render_charts(totals_df, filtered_df)
 
 
-def main() -> None:
-    st.set_page_config(page_title="Expense Dashboard", layout="wide")
-    st.title("Expense Dashboard")
-    render_dashboard_tab(key_prefix="standalone_dash")
-
-
-if __name__ == "__main__":
-    main()
+# def main(db_path: str | Path = None) -> None:
+#     st.set_page_config(page_title="Expense Dashboard", layout="wide")
+#     st.title("Expense Dashboard")
+#     render_dashboard_tab(key_prefix="standalone_dash", db_path=db_path)

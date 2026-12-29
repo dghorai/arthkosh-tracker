@@ -9,8 +9,6 @@ import sqlite3
 import pandas as pd
 import streamlit as st
 
-from .config import DEFAULT_DB_PATH
-
 
 NUM_COLS = 15
 DATA_COLUMNS = [f"C{i}" for i in range(1, NUM_COLS + 1)]
@@ -80,8 +78,22 @@ def _apply_compact_eclectic_styles() -> None:
             min-height: 2.05rem !important;
         }
 
+        div[data-testid="stToggle"] {
+            display: flex !important;
+            justify-content: flex-end !important;
+            margin-top: 0 !important;
+            margin-bottom: 0 !important;
+            padding-top: 0 !important;
+        }
+
+        div[data-testid="stToggle"] > label {
+            margin-bottom: 0 !important;
+            justify-content: flex-end !important;
+        }
+
         iframe {
-            margin-top: 0.1rem !important;
+            display: block !important;
+            margin-top: 0 !important;
             margin-bottom: 0 !important;
         }
         </style>
@@ -90,7 +102,7 @@ def _apply_compact_eclectic_styles() -> None:
     )
 
 
-def _get_conn(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
+def _get_conn(db_path: str | Path = None) -> sqlite3.Connection:
     path = Path(db_path)
     if path.parent and str(path.parent) not in ("", "."):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -279,7 +291,7 @@ def _save_eclectic_to_sqlite(
     key_prefix: str,
     df: pd.DataFrame,
     color_map: dict[str, dict[str, str]] | None = None,
-    db_path: str | Path = DEFAULT_DB_PATH,
+    db_path: str | Path = None,
 ) -> None:
     norm = _normalize_eclectic_df(df, min_rows=0)
     payload_rows = norm.to_dict(orient="records")
@@ -287,7 +299,7 @@ def _save_eclectic_to_sqlite(
     color_scope_key = f"{key_prefix}_colors"
     clean_colors = _normalize_color_map(color_map, row_count=len(norm))
 
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path=db_path)
     try:
         with conn:
             conn.execute(
@@ -387,9 +399,9 @@ def _consume_inline_cell_edit(key_prefix: str, db_path: str | Path) -> None:
             )
 
 
-def _estimate_wrapped_table_height(df: pd.DataFrame) -> int:
-    """Estimate initial frame height accounting for wrapped text lines across cells."""
-    total_px = 40.0
+def _estimate_wrapped_table_height(df: pd.DataFrame, *, fit_to_width: bool = False) -> int:
+    """Estimate frame height tightly around the table and horizontal scrollbar."""
+    total_px = 30.0
     for _, row in df.iterrows():
         max_lines = 1.0
         for col in DATA_COLUMNS:
@@ -400,8 +412,9 @@ def _estimate_wrapped_table_height(df: pd.DataFrame) -> int:
             wrapped_lines = sum(max(1.0, len(line) / 14.0) for line in explicit_lines)
             if wrapped_lines > max_lines:
                 max_lines = wrapped_lines
-        total_px += max(26.0, max_lines * 17.0 + 6.0)
-    return int(min(1800, max(360, total_px + 12)))
+        total_px += max(24.0, max_lines * 16.0 + 4.0)
+    scroller_px = 0.0 if fit_to_width else 14.0
+    return int(min(1800, max(320, total_px + scroller_px)))
 
 
 def _render_html_frame(doc_html: str, height: int) -> None:
@@ -418,14 +431,42 @@ def _render_editable_color_table(
     key_prefix: str,
     df: pd.DataFrame,
     color_map: dict[str, dict[str, str]],
+    *,
+    fit_to_width: bool = False,
 ) -> None:
     """Render an inline-editable C1..C15 color table with sticky row numbers and arrow navigation."""
+    if fit_to_width:
+        hdr_style = (
+            "border:1px solid #d1d5db; padding:3px 2px; background:#f8fafc; "
+            "color:#111827; font-size:0.68rem; text-align:center; overflow-wrap:anywhere;"
+        )
+        cell_base = (
+            "padding:3px 3px; font-size:0.68rem; line-height:1.25; "
+            "white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; "
+            "vertical-align:top; outline:none;"
+        )
+        wrap_overflow = "overflow-x:hidden;"
+        wrap_pad_bottom = "0px"
+        table_layout_css = "table-layout:fixed;"
+    else:
+        hdr_style = (
+            "border:1px solid #d1d5db; padding:4px 6px; background:#f8fafc; "
+            "color:#111827; font-size:0.75rem; text-align:center; min-width:86px;"
+        )
+        cell_base = (
+            "padding:3px 6px; font-size:0.75rem; line-height:1.3; "
+            "white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; "
+            "vertical-align:top; outline:none;"
+        )
+        wrap_overflow = "overflow-x:auto;"
+        wrap_pad_bottom = "2px"
+        table_layout_css = "table-layout:auto;"
+
     header_cells = (
-        "<th class='sticky-col sticky-hdr' style='border:1px solid #d1d5db; padding:4px 6px; background:#f1f5f9; "
-        "color:#111827; font-size:0.75rem; text-align:center; width:42px; min-width:42px;'>#</th>"
+        "<th class='sticky-col sticky-hdr' style='border:1px solid #d1d5db; padding:4px 4px; background:#f1f5f9; "
+        "color:#111827; font-size:0.72rem; text-align:center; width:36px; min-width:36px;'>#</th>"
         + "".join(
-            f"<th style='border:1px solid #d1d5db; padding:4px 6px; background:#f8fafc; "
-            f"color:#111827; font-size:0.75rem; text-align:center; min-width:86px;'>{html.escape(col)}</th>"
+            f"<th style='{hdr_style}'>{html.escape(col)}</th>"
             for col in DATA_COLUMNS
         )
     )
@@ -434,20 +475,18 @@ def _render_editable_color_table(
         row_colors = color_map.get(str(r_idx), {})
         tds: list[str] = [
             f"<td tabindex='0' data-row='{r_idx}' data-col-idx='-1' class='sticky-col' "
-            f"style='border:1px solid #d1d5db; padding:3px 6px; font-size:0.75rem; "
+            f"style='border:1px solid #d1d5db; padding:3px 4px; font-size:0.72rem; "
             f"background:#f8fafc; color:#4b5563; font-weight:600; text-align:center; vertical-align:top; outline:none;'>{r_idx}</td>"
         ]
         for c_idx, col in enumerate(DATA_COLUMNS):
             val_str = html.escape(str(row[col]))
             bg_hex = row_colors.get(col)
             cell_style = (
-                f"border:1px solid #9ca3af; padding:3px 6px; font-size:0.75rem; line-height:1.3; "
-                f"white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; vertical-align:top; "
-                f"background-color:{html.escape(bg_hex)}; color:#111827; font-weight:700; outline:none;"
+                f"border:1px solid #9ca3af; {cell_base} "
+                f"background-color:{html.escape(bg_hex)}; color:#111827; font-weight:700;"
                 if bg_hex
-                else "border:1px solid #d1d5db; padding:3px 6px; font-size:0.75rem; line-height:1.3; "
-                "white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; vertical-align:top; "
-                "background-color:#ffffff; color:#1f2937; outline:none;"
+                else f"border:1px solid #d1d5db; {cell_base} "
+                "background-color:#ffffff; color:#1f2937;"
             )
             tds.append(
                 f"<td contenteditable='true' data-row='{r_idx}' data-col='{html.escape(col)}' "
@@ -459,7 +498,7 @@ def _render_editable_color_table(
     param_key_js = json.dumps(f"{key_prefix}_edit")
     num_rows_js = len(df)
     num_cols_js = len(DATA_COLUMNS)
-    initial_height = _estimate_wrapped_table_height(df)
+    initial_height = _estimate_wrapped_table_height(df, fit_to_width=fit_to_width)
 
     doc_html = f"""
     <!DOCTYPE html>
@@ -469,13 +508,14 @@ def _render_editable_color_table(
       <style>
         body {{
           margin: 0;
-          padding: 2px 0 4px 0;
+          padding: 0;
           font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
           background: transparent;
         }}
         .grid-wrap {{
-          overflow-x: auto;
+          {wrap_overflow}
           overflow-y: visible;
+          padding-bottom: {wrap_pad_bottom};
           border: 1px solid #d1d5db;
           border-radius: 6px;
           background: #ffffff;
@@ -483,6 +523,7 @@ def _render_editable_color_table(
         }}
         table {{
           width: 100%;
+          {table_layout_css}
           border-collapse: separate;
           border-spacing: 0;
         }}
@@ -525,7 +566,7 @@ def _render_editable_color_table(
           }});
 
           function syncFrameHeight() {{
-            const h = Math.max(300, document.documentElement.scrollHeight + 6);
+            const h = Math.max(280, wrap.getBoundingClientRect().height);
             if (window.frameElement) {{
               window.frameElement.style.height = h + "px";
             }}
@@ -768,7 +809,7 @@ def _handle_reset_colors(key_prefix: str, db_path: str | Path) -> None:
 
 def init_eclectic_state(
     key_prefix: str = "eclectic",
-    db_path: str | Path = DEFAULT_DB_PATH,
+    db_path: str | Path = None,
     n_rows: int = DEFAULT_N_ROWS,
 ) -> None:
     state_key = f"{key_prefix}_df"
@@ -782,7 +823,7 @@ def init_eclectic_state(
         )
         return
 
-    conn = _get_conn(db_path)
+    conn = _get_conn(db_path=db_path)
     try:
         loaded = _load_eclectic_from_sqlite(conn, f"{key_prefix}_items")
         norm_df = (
@@ -804,7 +845,7 @@ def _count_colored_cells(color_map: dict[str, dict[str, str]]) -> int:
 
 def render_eclectic_tab(
     key_prefix: str = "eclectic",
-    db_path: str | Path = DEFAULT_DB_PATH,
+    db_path: str | Path = None,
     n_rows: int = DEFAULT_N_ROWS,
 ) -> None:
     init_eclectic_state(key_prefix=key_prefix, db_path=db_path, n_rows=n_rows)
@@ -935,8 +976,21 @@ def render_eclectic_tab(
             args=(key_prefix, db_path),
         )
 
+    fit_toggle_key = f"{key_prefix}_fit_to_width"
+    if fit_toggle_key not in st.session_state:
+        st.session_state[fit_toggle_key] = True
+
     _render_editable_color_table(
         key_prefix=key_prefix,
         df=current_df,
         color_map=current_colors,
+        fit_to_width=bool(st.session_state[fit_toggle_key]),
     )
+
+    _, toggle_col = st.columns([15.8, 2.2], vertical_alignment="center", gap="small")
+    with toggle_col:
+        st.toggle(
+            "Fit to Width",
+            key=fit_toggle_key,
+            help="On: fit all C1..C15 columns inside container width. Off: allow horizontal scrolling.",
+        )

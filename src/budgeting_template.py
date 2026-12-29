@@ -9,8 +9,6 @@ import sqlite3
 import pandas as pd
 import streamlit as st
 
-from .config import DEFAULT_DB_PATH
-
 
 MONTHS = [
     "January",
@@ -291,7 +289,7 @@ def _ensure_categories_schema(conn: sqlite3.Connection) -> None:
         )
 
 
-def _get_conn(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
+def _get_conn(db_path: str | Path = None) -> sqlite3.Connection:
     path = Path(db_path)
     if path.parent and str(path.parent) not in ("", "."):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -312,7 +310,7 @@ def _get_conn(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
     return conn
 
 
-def get_shared_categories(db_path: str | Path = DEFAULT_DB_PATH) -> list[str]:
+def get_shared_categories(db_path: str | Path = None) -> list[str]:
     """Return category names from expenses.db in rowid order."""
     conn = _get_conn(db_path)
     try:
@@ -401,7 +399,7 @@ def _load_df_from_sqlite(conn: sqlite3.Connection, scope_key: str) -> pd.DataFra
 def save_all_tables_to_sqlite(
     key_prefix: str,
     tables: dict[str, pd.DataFrame],
-    db_path: str | Path = DEFAULT_DB_PATH,
+    db_path: str | Path = None,
 ) -> None:
     conn = _get_conn(db_path)
     try:
@@ -944,7 +942,7 @@ def _normalize_t5_df(df: pd.DataFrame) -> pd.DataFrame:
 
 def init_template_state(
     key_prefix: str = "template",
-    db_path: str | Path = DEFAULT_DB_PATH,
+    db_path: str | Path = None,
 ) -> None:
     """Initialize all five planning tables in session state, loading from SQLite if present."""
     t1_key = f"{key_prefix}_table1_df"
@@ -1043,7 +1041,7 @@ def init_template_state(
 
 def render_template_tab(
     key_prefix: str = "template",
-    db_path: str | Path = DEFAULT_DB_PATH,
+    db_path: str | Path = None,
 ) -> None:
     """Render all five planning tables right below the navbar with the 5 tabs up top."""
     init_template_state(key_prefix=key_prefix, db_path=db_path)

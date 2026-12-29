@@ -49,17 +49,6 @@ DEFAULT_TAB_CONFIGS: list[tuple[str, str, str, bool]] = [
 
 DEFAULT_CATEGORY_NAMES: set[str] = {cat for cat, _, _, _ in DEFAULT_TAB_CONFIGS}
 
-# DEFAULT_TABLES_BY_CATEGORY: dict[str, list[tuple[str, str]]] = {
-    # "PPF": [],
-    # "SSY": [("ssy_records", "Default SSY")],
-    # "NPS": [],
-    # "APY": [("apy_records", "Default APY")],
-    # "Real Estate": [("real_estate_records", "Default Real Estate")],
-    # "Term Insurance": [],
-    # "Mutual Fund SIP": [("mutual_fund_sip_records", "Default MF SIP")],
-    # "ETF / Stock": [("etf_stock_records", "Default ETF / Stock")],
-# }
-
 DEFAULT_TABLES_BY_CATEGORY: dict[str, list[tuple[str, str]]] = {
     "PPF": [],
     "SSY": [],
@@ -107,7 +96,7 @@ def _apply_compact_investment_styles() -> None:
             align-items: center !important;
             margin-top: 0 !important;
             margin-bottom: 0.2rem !important;
-            gap: 0.5rem !important;
+            gap: 0.4rem !important;
         }
 
         div[data-testid="stExpander"] {
@@ -121,6 +110,9 @@ def _apply_compact_investment_styles() -> None:
             height: 2.1rem;
             line-height: 1.2;
             white-space: nowrap;
+            font-size: 0.85rem;
+            padding-left: 0.45rem;
+            padding-right: 0.45rem;
         }
 
         div[data-testid="stMetric"] {
@@ -612,6 +604,36 @@ def register_custom_table(
     return True, f"Created table '{table_name}' under {category}."
 
 
+def delete_category_table(db_path: str, category: str, table_name: str) -> tuple[bool, str]:
+    """Delete a category table entry and drop its SQLite table if safe."""
+    _validate_table_name(table_name)
+    clean_cat = category.strip()
+
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, category, display_label
+            FROM investment_custom_tables
+            WHERE table_name = ? AND lower(category) = lower(?)
+            """,
+            (table_name, clean_cat),
+        ).fetchone()
+
+        if not row:
+            return False, f"Table '{table_name}' was not found under {clean_cat}."
+
+        display_lbl = row["display_label"]
+        conn.execute(
+            "DELETE FROM investment_custom_tables WHERE id = ?",
+            (row["id"],),
+        )
+        if table_name not in ALL_DEFAULT_TABLE_NAMES:
+            conn.execute(f"DROP TABLE IF EXISTS {table_name}")
+        conn.commit()
+
+    return True, f"Deleted table '{display_lbl}' ({table_name}) from {clean_cat}."
+
+
 def fetch_category_tables(db_path: str, category: str) -> list[dict]:
     with get_connection(db_path) as conn:
         rows = conn.execute(
@@ -645,6 +667,22 @@ def insert_record(db_path: str, table: str, data: dict) -> None:
         placeholders = ", ".join(["?"] * len(filtered))
         sql = f"INSERT INTO {table} ({columns}) VALUES ({placeholders})"
         conn.execute(sql, list(filtered.values()))
+        conn.commit()
+
+
+def update_record(db_path: str, table: str, record_id: int, data: dict) -> None:
+    _validate_table_name(table)
+    payload = dict(data)
+    with get_connection(db_path) as conn:
+        table_cols = {
+            r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        } - {"id"}
+        filtered = {k: v for k, v in payload.items() if k in table_cols}
+        if not filtered:
+            return
+        assignments = ", ".join(f"{col} = ?" for col in filtered.keys())
+        sql = f"UPDATE {table} SET {assignments} WHERE id = ?"
+        conn.execute(sql, [*filtered.values(), int(record_id)])
         conn.commit()
 
 
@@ -833,141 +871,122 @@ def render_table_section(
         )
 
     if df.empty:
-        st.info(f"No records in **{title}** yet. Use the form above to add one.")
-    else:
-        view_df = df.copy()
-        filter_active = False
+        st.info(f"No records in **{title}** yet. Use **Add ... Record** above to add one.")
+        return
 
-        if "scheme_name" in view_df.columns:
-            c_f1, c_f2 = st.columns(2)
-            schemes = sorted(
-                [str(s) for s in view_df["scheme_name"].dropna().unique() if str(s).strip()]
+    view_df = df.copy()
+    filter_active = False
+
+    if "scheme_name" in view_df.columns:
+        c_f1, c_f2 = st.columns(2)
+        schemes = sorted(
+            [str(s) for s in view_df["scheme_name"].dropna().unique() if str(s).strip()]
+        )
+        selected_scheme = c_f1.selectbox(
+            "Filter by Scheme Name",
+            options=["All Schemes", *schemes],
+            key=f"{key_prefix}_filter_scheme_{table}",
+        )
+        if selected_scheme != "All Schemes":
+            view_df = view_df[view_df["scheme_name"].astype(str) == selected_scheme]
+            filter_active = True
+
+        if "folio_number" in view_df.columns:
+            folios = sorted(
+                [str(f) for f in view_df["folio_number"].dropna().unique() if str(f).strip()]
             )
-            selected_scheme = c_f1.selectbox(
-                "Filter by Scheme Name",
-                options=["All Schemes", *schemes],
-                key=f"{key_prefix}_filter_scheme_{table}",
+            selected_folio = c_f2.selectbox(
+                "Filter by Folio Number",
+                options=["All Folios", *folios],
+                key=f"{key_prefix}_filter_folio_{table}",
             )
-            if selected_scheme != "All Schemes":
-                view_df = view_df[view_df["scheme_name"].astype(str) == selected_scheme]
+            if selected_folio != "All Folios":
+                view_df = view_df[view_df["folio_number"].astype(str) == selected_folio]
                 filter_active = True
 
-            if "folio_number" in view_df.columns:
-                folios = sorted(
-                    [str(f) for f in view_df["folio_number"].dropna().unique() if str(f).strip()]
-                )
-                selected_folio = c_f2.selectbox(
-                    "Filter by Folio Number",
-                    options=["All Folios", *folios],
-                    key=f"{key_prefix}_filter_folio_{table}",
-                )
-                if selected_folio != "All Folios":
-                    view_df = view_df[view_df["folio_number"].astype(str) == selected_folio]
-                    filter_active = True
+    elif "ticker" in view_df.columns:
+        c_e1, c_e2, c_e3, c_e4 = st.columns(4)
+        tickers = sorted(
+            [str(t) for t in view_df["ticker"].dropna().unique() if str(t).strip()]
+        )
+        selected_ticker = c_e1.selectbox(
+            "Filter by Ticker",
+            options=["All Tickers", *tickers],
+            key=f"{key_prefix}_filter_ticker_{table}",
+        )
+        if selected_ticker != "All Tickers":
+            view_df = view_df[view_df["ticker"].astype(str) == selected_ticker]
+            filter_active = True
 
-        elif "ticker" in view_df.columns:
-            c_e1, c_e2, c_e3, c_e4 = st.columns(4)
-            tickers = sorted(
-                [str(t) for t in view_df["ticker"].dropna().unique() if str(t).strip()]
+        if "asset_type" in view_df.columns:
+            asset_types = sorted(
+                [str(a) for a in view_df["asset_type"].dropna().unique() if str(a).strip()]
             )
-            selected_ticker = c_e1.selectbox(
-                "Filter by Ticker",
-                options=["All Tickers", *tickers],
-                key=f"{key_prefix}_filter_ticker_{table}",
+            selected_asset = c_e2.selectbox(
+                "Filter by Asset Type",
+                options=["All Types", *asset_types],
+                key=f"{key_prefix}_filter_asset_{table}",
             )
-            if selected_ticker != "All Tickers":
-                view_df = view_df[view_df["ticker"].astype(str) == selected_ticker]
+            if selected_asset != "All Types":
+                view_df = view_df[view_df["asset_type"].astype(str) == selected_asset]
                 filter_active = True
 
-            if "asset_type" in view_df.columns:
-                asset_types = sorted(
-                    [str(a) for a in view_df["asset_type"].dropna().unique() if str(a).strip()]
-                )
-                selected_asset = c_e2.selectbox(
-                    "Filter by Asset Type",
-                    options=["All Types", *asset_types],
-                    key=f"{key_prefix}_filter_asset_{table}",
-                )
-                if selected_asset != "All Types":
-                    view_df = view_df[view_df["asset_type"].astype(str) == selected_asset]
-                    filter_active = True
-
-            if "txn_type" in view_df.columns:
-                txn_types = sorted(
-                    [str(x) for x in view_df["txn_type"].dropna().unique() if str(x).strip()]
-                )
-                selected_txn = c_e3.selectbox(
-                    "Filter by Transaction Type",
-                    options=["All Txns", *txn_types],
-                    key=f"{key_prefix}_filter_txn_{table}",
-                )
-                if selected_txn != "All Txns":
-                    view_df = view_df[view_df["txn_type"].astype(str) == selected_txn]
-                    filter_active = True
-
-            if "broker" in view_df.columns:
-                brokers = sorted(
-                    [str(b) for b in view_df["broker"].dropna().unique() if str(b).strip()]
-                )
-                selected_broker = c_e4.selectbox(
-                    "Filter by Broker",
-                    options=["All Brokers", *brokers],
-                    key=f"{key_prefix}_filter_broker_{table}",
-                )
-                if selected_broker != "All Brokers":
-                    view_df = view_df[view_df["broker"].astype(str) == selected_broker]
-                    filter_active = True
-
-        if filter_active and amount_col and amount_col in view_df.columns:
-            st.metric(
-                f"Filtered Total {amount_col.replace('_', ' ').title()} ({len(view_df)} records)",
-                f"{view_df[amount_col].sum():,.2f}",
+        if "txn_type" in view_df.columns:
+            txn_types = sorted(
+                [str(x) for x in view_df["txn_type"].dropna().unique() if str(x).strip()]
             )
+            selected_txn = c_e3.selectbox(
+                "Filter by Transaction Type",
+                options=["All Txns", *txn_types],
+                key=f"{key_prefix}_filter_txn_{table}",
+            )
+            if selected_txn != "All Txns":
+                view_df = view_df[view_df["txn_type"].astype(str) == selected_txn]
+                filter_active = True
 
-        st.dataframe(view_df, width="stretch", hide_index=True)
+        if "broker" in view_df.columns:
+            brokers = sorted(
+                [str(b) for b in view_df["broker"].dropna().unique() if str(b).strip()]
+            )
+            selected_broker = c_e4.selectbox(
+                "Filter by Broker",
+                options=["All Brokers", *brokers],
+                key=f"{key_prefix}_filter_broker_{table}",
+            )
+            if selected_broker != "All Brokers":
+                view_df = view_df[view_df["broker"].astype(str) == selected_broker]
+                filter_active = True
 
-        with st.expander(f"Delete a record from {title}"):
-            record_ids = df["id"].tolist()
-            c_del_sel, c_del_btn = st.columns([7.5, 2.5], vertical_alignment="bottom")
-            with c_del_sel:
-                selected_id = st.selectbox(
-                    "Select Record ID to delete",
-                    options=record_ids,
-                    key=f"{key_prefix}_del_select_{table}",
-                )
-            with c_del_btn:
-                if st.button(
-                    "Delete Selected Record",
-                    key=f"{key_prefix}_del_btn_{table}",
-                    type="secondary",
-                    use_container_width=True,
-                ):
-                    delete_record(db_path, table, int(selected_id))
-                    st.success(f"Deleted record #{selected_id} from {title}.")
-                    st.rerun()
+    if filter_active and amount_col and amount_col in view_df.columns:
+        st.metric(
+            f"Filtered Total {amount_col.replace('_', ' ').title()} ({len(view_df)} records)",
+            f"{view_df[amount_col].sum():,.2f}",
+        )
+
+    st.dataframe(view_df, width="stretch", hide_index=True)
 
 
-def _render_add_table_panel(
+def _render_add_table_inline_panel(
     db_path: str,
     category: str,
     key_prefix: str,
-    label_placeholder: str,
+    label_placeholder: str = "",
 ) -> None:
     display_cat = "Insurance (Term / Health)" if category == "Term Insurance" else category
-    ns = f"{key_prefix}_add_tbl_{re.sub(r'[^a-z0-9]+', '_', category.lower()).strip('_')}"
-    with st.expander(f"+ Add Another {display_cat} Table"):
+    with st.container(border=True):
+        st.markdown(f"**Add Another {display_cat} Table**")
         c1, c2 = st.columns(2)
         new_label = c1.text_input(
             "Table / Account Holder Label *",
             placeholder=label_placeholder,
-            key=f"{ns}_label",
+            key=f"{key_prefix}_new_label",
         )
         custom_slug = c2.text_input(
             "SQLite Table Name (Optional)",
             placeholder="auto-generated if blank",
-            key=f"{ns}_slug",
+            key=f"{key_prefix}_new_slug",
         )
-        if st.button(f"Create {display_cat} Table", key=f"{ns}_btn"):
+        if st.button(f"Create {display_cat} Table", key=f"{key_prefix}_create_tbl_btn"):
             ok, msg = register_custom_table(db_path, category, new_label, custom_slug)
             if ok:
                 st.success(msg)
@@ -976,23 +995,200 @@ def _render_add_table_panel(
                 st.error(msg)
 
 
-def _render_category_entry_and_table(
+def _render_delete_table_inline_panel(
+    db_path: str,
+    category: str,
+    tables: list[dict],
+    key_prefix: str,
+    mode_key: str,
+) -> None:
+    display_cat = "Insurance (Term / Health)" if category == "Term Insurance" else category
+    with st.container(border=True):
+        st.markdown(f"**Delete a {display_cat} Table**")
+        label_to_table = {
+            f"{t['display_label']} ({t['table_name']})": t["table_name"]
+            for t in tables
+        }
+        selected_label = st.selectbox(
+            f"Select {display_cat} Table to Delete",
+            options=list(label_to_table.keys()),
+            key=f"{key_prefix}_del_tbl_select",
+        )
+        confirm_del = st.checkbox(
+            "I understand this permanently removes this table and all its records.",
+            key=f"{key_prefix}_del_tbl_confirm",
+        )
+        if st.button(
+            f"Confirm Delete {display_cat} Table",
+            key=f"{key_prefix}_del_tbl_btn",
+            type="secondary",
+        ):
+            if not confirm_del:
+                st.warning("Check the confirmation box above before deleting the table.")
+            else:
+                target_tbl = label_to_table[selected_label]
+                ok, msg = delete_category_table(db_path, category, target_tbl)
+                if ok:
+                    st.session_state[mode_key] = None
+                    st.success(msg)
+                    st.rerun()
+                else:
+                    st.error(msg)
+
+
+def _render_edit_record_inline_panel(
+    db_path: str,
+    table_name: str,
+    label: str,
+    df: pd.DataFrame,
+    key_prefix: str,
+) -> None:
+    with st.container(border=True):
+        st.markdown(f"**Edit {label} Record**")
+        if df.empty or "id" not in df.columns:
+            st.info(f"No records available to edit in {label}.")
+            return
+
+        record_ids = df["id"].tolist()
+        selected_edit_id = st.selectbox(
+            "Select Record ID to edit",
+            options=record_ids,
+            key=f"{key_prefix}_edit_select_{table_name}",
+        )
+
+        row_matches = df[df["id"] == selected_edit_id]
+        if row_matches.empty:
+            return
+
+        current_row = row_matches.iloc[0]
+        editable_cols = [c for c in df.columns if c != "id"]
+        edited_values: dict[str, object] = {}
+
+        with st.form(f"{key_prefix}_edit_form_{table_name}_{selected_edit_id}"):
+            cols_per_row = 3
+            for start_idx in range(0, len(editable_cols), cols_per_row):
+                batch = editable_cols[start_idx : start_idx + cols_per_row]
+                ui_cols = st.columns(len(batch))
+
+                for ui_col, col_name in zip(ui_cols, batch):
+                    raw_val = current_row[col_name]
+                    field_label = col_name.replace("_", " ").title()
+                    widget_key = f"{key_prefix}_edit_{table_name}_{selected_edit_id}_{col_name}"
+
+                    if "date" in col_name:
+                        parsed_dt = pd.to_datetime(raw_val, errors="coerce")
+                        default_d = (
+                            parsed_dt.date()
+                            if pd.notna(parsed_dt)
+                            else date.today()
+                        )
+                        picked_d = ui_col.date_input(
+                            field_label,
+                            value=default_d,
+                            key=widget_key,
+                        )
+                        edited_values[col_name] = picked_d.isoformat()
+
+                    elif pd.api.types.is_integer_dtype(df[col_name].dtype):
+                        default_int = int(raw_val) if pd.notna(raw_val) else 0
+                        edited_values[col_name] = int(
+                            ui_col.number_input(
+                                field_label,
+                                value=default_int,
+                                step=1,
+                                key=widget_key,
+                            )
+                        )
+
+                    elif pd.api.types.is_float_dtype(df[col_name].dtype):
+                        default_flt = float(raw_val) if pd.notna(raw_val) else 0.0
+                        edited_values[col_name] = float(
+                            ui_col.number_input(
+                                field_label,
+                                value=default_flt,
+                                step=0.01,
+                                format="%.2f",
+                                key=widget_key,
+                            )
+                        )
+
+                    else:
+                        default_txt = "" if pd.isna(raw_val) else str(raw_val)
+                        txt_val = ui_col.text_input(
+                            field_label,
+                            value=default_txt,
+                            key=widget_key,
+                        )
+                        edited_values[col_name] = txt_val.strip() or None
+
+            if (
+                "total_amount" in edited_values
+                and "quantity" in edited_values
+                and "price_per_unit" in edited_values
+            ):
+                edited_values["total_amount"] = round(
+                    float(edited_values["quantity"] or 0.0)
+                    * float(edited_values["price_per_unit"] or 0.0),
+                    2,
+                )
+
+            if st.form_submit_button("Save Changes"):
+                update_record(
+                    db_path=db_path,
+                    table=table_name,
+                    record_id=int(selected_edit_id),
+                    data=edited_values,
+                )
+                st.success(f"Updated record #{selected_edit_id} in {label}.")
+                st.rerun()
+
+
+def _render_delete_record_inline_panel(
+    db_path: str,
+    table_name: str,
+    label: str,
+    df: pd.DataFrame,
+    key_prefix: str,
+) -> None:
+    with st.container(border=True):
+        st.markdown(f"**Delete {label} Record**")
+        if df.empty or "id" not in df.columns:
+            st.info(f"No records available to delete in {label}.")
+            return
+
+        record_ids = df["id"].tolist()
+        c_del_sel, c_del_btn = st.columns([7.5, 2.5], vertical_alignment="bottom")
+        with c_del_sel:
+            selected_id = st.selectbox(
+                "Select Record ID to delete",
+                options=record_ids,
+                key=f"{key_prefix}_del_select_{table_name}",
+            )
+        with c_del_btn:
+            if st.button(
+                "Delete Selected Record",
+                key=f"{key_prefix}_del_btn_{table_name}",
+                type="secondary",
+                use_container_width=True,
+            ):
+                delete_record(db_path, table_name, int(selected_id))
+                st.success(f"Deleted record #{selected_id} from {label}.")
+                st.rerun()
+
+
+def _render_add_record_form(
     db_path: str,
     category: str,
     table_name: str,
     label: str,
     key_prefix: str,
-    active_status_categories: set[str] | None = None,
-    default_expanded: bool = False,
-) -> float:
-    """Render collapsible entry form and place the monthly status table or records table below."""
+) -> None:
+    """Render the category-specific add-record form inside a full-width bordered panel."""
     ns = f"{key_prefix}_{table_name}"
-    amount_col = "amount"
-    enabled_cats = active_status_categories if active_status_categories is not None else STATUS_CATEGORIES
-    is_yearly_status = category in enabled_cats
 
-    if category == "PPF":
-        with st.expander(f"Add One-Time {label} Record", expanded=default_expanded):
+    with st.container(border=True):
+        if category == "PPF":
+            st.markdown(f"**Add One-Time {label} Record**")
             with st.form(f"{ns}_form", clear_on_submit=True):
                 c1, c2, c3 = st.columns(3)
                 account_number = c1.text_input("PPF Account Number", key=f"{ns}_acc")
@@ -1018,8 +1214,8 @@ def _render_category_entry_and_table(
                     st.success(f"One-time {label} record saved.")
                     st.rerun()
 
-    elif category == "SSY":
-        with st.expander(f"Add One-Time {label} Record", expanded=default_expanded):
+        elif category == "SSY":
+            st.markdown(f"**Add One-Time {label} Record**")
             with st.form(f"{ns}_form", clear_on_submit=True):
                 c1, c2, c3 = st.columns(3)
                 account_number = c1.text_input("SSY Account Number", key=f"{ns}_acc")
@@ -1049,8 +1245,8 @@ def _render_category_entry_and_table(
                     st.success(f"One-time {label} record saved.")
                     st.rerun()
 
-    elif category == "NPS":
-        with st.expander(f"Add One-Time {label} Record", expanded=default_expanded):
+        elif category == "NPS":
+            st.markdown(f"**Add One-Time {label} Record**")
             with st.form(f"{ns}_form", clear_on_submit=True):
                 c1, c2, c3 = st.columns(3)
                 account_holder = c1.text_input("Account Holder Name", value=label, key=f"{ns}_holder")
@@ -1074,8 +1270,8 @@ def _render_category_entry_and_table(
                     st.success(f"One-time {label} record saved.")
                     st.rerun()
 
-    elif category == "APY":
-        with st.expander(f"Add One-Time {label} Record", expanded=default_expanded):
+        elif category == "APY":
+            st.markdown(f"**Add One-Time {label} Record**")
             with st.form(f"{ns}_form", clear_on_submit=True):
                 c1, c2, c3 = st.columns(3)
                 pran_or_account = c1.text_input("APY PRAN / Account", key=f"{ns}_acc")
@@ -1099,9 +1295,8 @@ def _render_category_entry_and_table(
                     st.success(f"One-time {label} record saved.")
                     st.rerun()
 
-    elif category == "Real Estate":
-        amount_col = "purchase_price"
-        with st.expander(f"Add {label} Record", expanded=default_expanded):
+        elif category == "Real Estate":
+            st.markdown(f"**Add {label} Record**")
             with st.form(f"{ns}_form", clear_on_submit=True):
                 c1, c2, c3 = st.columns(3)
                 property_name = c1.text_input("Property Name / Identifier *", key=f"{ns}_name")
@@ -1136,9 +1331,8 @@ def _render_category_entry_and_table(
                         st.success(f"{label} record saved.")
                         st.rerun()
 
-    elif category == "Term Insurance":
-        amount_col = "premium_amount"
-        with st.expander(f"Add {label} Record", expanded=default_expanded):
+        elif category == "Term Insurance":
+            st.markdown(f"**Add {label} Record**")
             with st.form(f"{ns}_form", clear_on_submit=True):
                 c1, c2, c3, c4 = st.columns(4)
                 policy_type = c1.selectbox("Policy Type", ["Term Life", "Health Insurance"], key=f"{ns}_ptype")
@@ -1179,9 +1373,8 @@ def _render_category_entry_and_table(
                         st.success(f"{label} record saved.")
                         st.rerun()
 
-    elif category == "Mutual Fund SIP":
-        amount_col = "sip_amount"
-        with st.expander(f"Add {label} Record", expanded=default_expanded):
+        elif category == "Mutual Fund SIP":
+            st.markdown(f"**Add {label} Record**")
             with st.form(f"{ns}_form", clear_on_submit=True):
                 c1, c2, c3 = st.columns(3)
                 scheme_name = c1.text_input("Scheme Name *", key=f"{ns}_scheme")
@@ -1217,9 +1410,8 @@ def _render_category_entry_and_table(
                         st.success(f"{label} record saved.")
                         st.rerun()
 
-    elif category == "ETF / Stock":
-        amount_col = "total_amount"
-        with st.expander(f"Add {label} Record", expanded=default_expanded):
+        elif category == "ETF / Stock":
+            st.markdown(f"**Add {label} Record**")
             with st.form(f"{ns}_form", clear_on_submit=True):
                 c1, c2, c3, c4 = st.columns(4)
                 ticker = c1.text_input("Ticker / Symbol *", key=f"{ns}_ticker")
@@ -1258,28 +1450,19 @@ def _render_category_entry_and_table(
                         st.success(f"{label} record saved.")
                         st.rerun()
 
-    else:
-        notes_help = (
-            "Notes (optional: e.g. interest: 1200)"
-            if is_yearly_status
-            else "Notes"
-        )
-        with st.expander(f"Add {label} Record", expanded=default_expanded):
+        else:
+            st.markdown(f"**Add {label} Record**")
             with st.form(f"{ns}_form", clear_on_submit=True):
                 c1, c2, c3 = st.columns(3)
                 account_or_ref = c1.text_input("Account / Reference", key=f"{ns}_ref")
-                holder_or_party = c2.text_input("Holder / Institution", value=label, key=f"{ns}_party")
+                holder_or_party = c2.text_input("Holder / Counterparty", value=label, key=f"{ns}_holder")
                 txn_date = c3.date_input("Transaction Date", value=date.today(), key=f"{ns}_date")
 
-                if is_yearly_status:
-                    amount = st.number_input("Amount", min_value=0.0, step=500.0, key=f"{ns}_amount")
-                    secondary_metric = 0.0
-                else:
-                    c4, c5 = st.columns(2)
-                    amount = c4.number_input("Amount", min_value=0.0, step=500.0, key=f"{ns}_amount")
-                    secondary_metric = c5.number_input("Rate / Units / Secondary Metric", min_value=0.0, step=0.1, key=f"{ns}_sec")
+                c4, c5 = st.columns(2)
+                amount = c4.number_input("Amount", min_value=0.0, step=500.0, key=f"{ns}_amount")
+                secondary_metric = c5.number_input("Secondary Metric", min_value=0.0, step=1.0, key=f"{ns}_sec")
 
-                notes = st.text_input(notes_help, key=f"{ns}_notes")
+                notes = st.text_input("Notes", key=f"{ns}_notes")
                 if st.form_submit_button(f"Add {label} Record"):
                     insert_record(db_path, table_name, {
                         "account_or_ref": account_or_ref.strip() or None,
@@ -1292,10 +1475,163 @@ def _render_category_entry_and_table(
                     st.success(f"{label} record saved.")
                     st.rerun()
 
-    df_cat = fetch_records(db_path, table_name)
+
+def _get_category_amount_col(category: str) -> str:
+    if category == "Real Estate":
+        return "purchase_price"
+    if category == "Term Insurance":
+        return "premium_amount"
+    if category == "Mutual Fund SIP":
+        return "sip_amount"
+    if category == "ETF / Stock":
+        return "total_amount"
+    return "amount"
+
+
+def _render_single_row_category_actions(
+    db_path: str,
+    category: str,
+    table_name: str | None,
+    label: str,
+    tables: list[dict],
+    key_prefix: str,
+    df_records: pd.DataFrame | None = None,
+    label_placeholder: str = "",
+) -> None:
+    """Render all 5 table/record actions on a single row and open the active panel below."""
+    display_cat = "Insurance (Term / Health)" if category == "Term Insurance" else category
+    record_label = label or display_cat
+    slug_cat = re.sub(r"[^a-z0-9]+", "_", category.lower()).strip("_")
+    ns = f"{key_prefix}_bar_{slug_cat}_{table_name or 'empty'}"
+    mode_key = f"{ns}_active_mode"
+
+    if mode_key not in st.session_state:
+        st.session_state[mode_key] = None
+
+    def _toggle_mode(target_mode: str) -> None:
+        st.session_state[mode_key] = (
+            None if st.session_state[mode_key] == target_mode else target_mode
+        )
+
+    has_table = table_name is not None
+    has_records = bool(has_table and df_records is not None and not df_records.empty)
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    with c1:
+        st.button(
+            f"+ Add Another {display_cat} Table",
+            key=f"{ns}_btn_add_tbl",
+            use_container_width=True,
+            on_click=_toggle_mode,
+            args=("add_table",),
+        )
+    with c2:
+        st.button(
+            f"Delete a {display_cat} Table",
+            key=f"{ns}_btn_del_tbl",
+            use_container_width=True,
+            disabled=not bool(tables),
+            on_click=_toggle_mode,
+            args=("delete_table",),
+        )
+    with c3:
+        st.button(
+            f"Add {record_label} Record",
+            key=f"{ns}_btn_add_rec",
+            use_container_width=True,
+            disabled=not has_table,
+            on_click=_toggle_mode,
+            args=("add_record",),
+        )
+    with c4:
+        st.button(
+            f"Edit {record_label} Record",
+            key=f"{ns}_btn_edit_rec",
+            use_container_width=True,
+            disabled=not has_records,
+            on_click=_toggle_mode,
+            args=("edit_record",),
+        )
+    with c5:
+        st.button(
+            f"Delete {record_label} Record",
+            key=f"{ns}_btn_del_rec",
+            use_container_width=True,
+            disabled=not has_records,
+            on_click=_toggle_mode,
+            args=("delete_record",),
+        )
+
+    active_mode = st.session_state[mode_key]
+    if active_mode == "add_table":
+        _render_add_table_inline_panel(
+            db_path=db_path,
+            category=category,
+            key_prefix=ns,
+            label_placeholder=label_placeholder,
+        )
+    elif active_mode == "delete_table" and tables:
+        _render_delete_table_inline_panel(
+            db_path=db_path,
+            category=category,
+            tables=tables,
+            key_prefix=ns,
+            mode_key=mode_key,
+        )
+    elif active_mode == "add_record" and table_name is not None:
+        _render_add_record_form(
+            db_path=db_path,
+            category=category,
+            table_name=table_name,
+            label=record_label,
+            key_prefix=key_prefix,
+        )
+    elif active_mode == "edit_record" and table_name is not None and df_records is not None:
+        _render_edit_record_inline_panel(
+            db_path=db_path,
+            table_name=table_name,
+            label=record_label,
+            df=df_records,
+            key_prefix=key_prefix,
+        )
+    elif active_mode == "delete_record" and table_name is not None and df_records is not None:
+        _render_delete_record_inline_panel(
+            db_path=db_path,
+            table_name=table_name,
+            label=record_label,
+            df=df_records,
+            key_prefix=key_prefix,
+        )
+
+
+def _render_category_entry_and_table(
+    db_path: str,
+    category: str,
+    table_name: str,
+    label: str,
+    key_prefix: str,
+    label_placeholder: str = "",
+    tables: list[dict] | None = None,
+    active_status_categories: set[str] | None = None,
+) -> float:
+    """Render single-row 5-button actions and place status/records tables below."""
+    amount_col = _get_category_amount_col(category)
+    enabled_cats = active_status_categories if active_status_categories is not None else STATUS_CATEGORIES
+    is_yearly_status = category in enabled_cats
+    df_tbl = fetch_records(db_path, table_name)
+
+    _render_single_row_category_actions(
+        db_path=db_path,
+        category=category,
+        table_name=table_name,
+        label=label,
+        tables=tables if tables is not None else [{"table_name": table_name, "display_label": label}],
+        key_prefix=key_prefix,
+        df_records=df_tbl,
+        label_placeholder=label_placeholder,
+    )
+
     if is_yearly_status:
-        if not df_cat.empty and amount_col in df_cat.columns:
-            st.metric(f"{label} Total Deposit", f"{df_cat[amount_col].sum():,.2f}")
         render_status_table_section(
             db_path=db_path,
             category=category,
@@ -1304,17 +1640,17 @@ def _render_category_entry_and_table(
             title_suffix=label,
             active_status_categories=enabled_cats,
         )
-    else:
-        render_table_section(
-            db_path,
-            table_name,
-            f"{label} ({table_name})",
-            key_prefix=key_prefix,
-            amount_col=amount_col,
-        )
 
-    if not df_cat.empty and amount_col in df_cat.columns:
-        return float(df_cat[amount_col].sum())
+    render_table_section(
+        db_path=db_path,
+        table=table_name,
+        title=f"{label} Records",
+        key_prefix=key_prefix,
+        amount_col=amount_col,
+    )
+
+    if not df_tbl.empty and amount_col in df_tbl.columns:
+        return float(pd.to_numeric(df_tbl[amount_col], errors="coerce").fillna(0.0).sum())
     return 0.0
 
 
@@ -1326,17 +1662,21 @@ def _render_category_tab(
     use_subtabs: bool = False,
     active_status_categories: set[str] | None = None,
 ) -> None:
-    """Render '+ Add Another <Category> Table' and entry/status tables without duplicating."""
-    _render_add_table_panel(
-        db_path=db_path,
-        category=category,
-        key_prefix=key_prefix,
-        label_placeholder=label_placeholder,
-    )
-
+    """Render single-row table/record actions and entry/status tables without duplicating."""
     tables = fetch_category_tables(db_path, category)
     display_cat = "Insurance (Term / Health)" if category == "Term Insurance" else category
+
     if not tables:
+        _render_single_row_category_actions(
+            db_path=db_path,
+            category=category,
+            table_name=None,
+            label=display_cat,
+            tables=[],
+            key_prefix=key_prefix,
+            df_records=None,
+            label_placeholder=label_placeholder,
+        )
         st.info(f"No {display_cat} tables yet. Click **+ Add Another {display_cat} Table** above to create one.")
         return
 
@@ -1351,6 +1691,8 @@ def _render_category_tab(
                     table_name=item["table_name"],
                     label=item["display_label"],
                     key_prefix=key_prefix,
+                    label_placeholder=label_placeholder,
+                    tables=tables,
                     active_status_categories=active_status_categories,
                 )
                 totals.append(total_val)
@@ -1363,6 +1705,8 @@ def _render_category_tab(
             table_name=item["table_name"],
             label=item["display_label"],
             key_prefix=key_prefix,
+            label_placeholder=label_placeholder,
+            tables=tables,
             active_status_categories=active_status_categories,
         )
 
@@ -1448,11 +1792,12 @@ def _render_category_management_panel(
 
 
 def render_investments_tab(
-    db_path: str,
     key_prefix: str = "investments_tab",
+    db_path: str = "portfolio_planning.db",
 ) -> None:
     """Render the complete Investments tab backed by SQLite."""
-    init_investment_tables(db_path)
+    resolved_db = db_path or "portfolio_planning.db"
+    init_investment_tables(resolved_db)
     _apply_compact_investment_styles()
 
     st.markdown(
@@ -1460,9 +1805,9 @@ def render_investments_tab(
         unsafe_allow_html=True,
     )
 
-    custom_cats = fetch_custom_categories(db_path)
+    custom_cats = fetch_custom_categories(resolved_db)
     _render_category_management_panel(
-        db_path=db_path,
+        db_path=resolved_db,
         key_prefix=key_prefix,
         custom_cats=custom_cats,
     )
@@ -1494,7 +1839,7 @@ def render_investments_tab(
     for tab_widget, (cat, _, placeholder, always_subtabs) in zip(sub_tabs, tab_configs):
         with tab_widget:
             _render_category_tab(
-                db_path=db_path,
+                db_path=resolved_db,
                 category=cat,
                 key_prefix=key_prefix,
                 label_placeholder=placeholder,

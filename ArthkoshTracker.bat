@@ -4,6 +4,7 @@ cd /d "%~dp0"
 
 set "VENV_DIR="
 set "SYS_PYTHON="
+set "PYTHON_EXE="
 
 :: 1. Auto-detect common virtual environment locations
 if exist ".venv\Scripts\python.exe" (
@@ -15,7 +16,7 @@ if exist ".venv\Scripts\python.exe" (
 )
 
 :: 2. If no default virtual environment was found, ask if the user has one
-if "%VENV_DIR%"=="" (
+if "!VENV_DIR!"=="" (
     echo No default virtual environment found ^(.venv or venv^).
     :ask_has_venv
     set "HAS_VENV="
@@ -57,7 +58,7 @@ if not errorlevel 1 (
         for /f "delims=" %%P in ('where python 2^>nul') do (
             if not defined SYS_PYTHON (
                 echo "%%P" | findstr /i "WindowsApps\python.exe" >nul
-                if errorlevel 1 set "SYS_PYTHON=%%P"
+                if errorlevel 1 set "SYS_PYTHON="%%P""
             )
         )
         if not defined SYS_PYTHON set "SYS_PYTHON=python"
@@ -66,9 +67,9 @@ if not errorlevel 1 (
 
 :set_python_exe
 :: 3. Set Python executable path
-if not "%VENV_DIR%"=="" (
-    echo Using virtual environment: %VENV_DIR%
-    set "PYTHON_EXE=%VENV_DIR%\Scripts\python.exe"
+if not "!VENV_DIR!"=="" (
+    echo Using virtual environment: !VENV_DIR!
+    set "PYTHON_EXE="!VENV_DIR!\Scripts\python.exe""
 ) else (
     if not defined SYS_PYTHON set "SYS_PYTHON=python"
     echo Using system Python: !SYS_PYTHON!
@@ -88,7 +89,7 @@ if exist "src\streamlit_app.py" (
     exit /b 1
 )
 
-:: 5. Check for requirements.txt and install missing packages
+:: 5. Check for requirements.txt and install only if new or changed
 set "REQ_PATH="
 if exist "requirements.txt" (
     set "REQ_PATH=requirements.txt"
@@ -96,23 +97,40 @@ if exist "requirements.txt" (
     set "REQ_PATH=src\requirements.txt"
 )
 
-if not "%REQ_PATH%"=="" (
-    echo Checking and installing packages from %REQ_PATH%...
-    %PYTHON_EXE% -m pip install -r "%REQ_PATH%"
-    if errorlevel 1 (
-        echo.
-        echo [ERROR] Failed to install dependencies from "%REQ_PATH%".
-        pause
-        endlocal
-        exit /b 1
+if not "!REQ_PATH!"=="" (
+    set "STATE_DIR=%~dp0.launcher_state"
+    if not exist "!STATE_DIR!" mkdir "!STATE_DIR!" >nul 2>&1
+    set "HASH_FILE=!STATE_DIR!\requirements.sha256"
+    set "NEW_HASH="
+
+    for /f "skip=1 tokens=1" %%H in ('certutil -hashfile "!REQ_PATH!" SHA256 2^>nul') do (
+        if not defined NEW_HASH set "NEW_HASH=%%H"
+    )
+
+    set "OLD_HASH="
+    if exist "!HASH_FILE!" set /p "OLD_HASH="<"!HASH_FILE!"
+
+    if defined NEW_HASH if "!NEW_HASH!"=="!OLD_HASH!" (
+        echo Dependencies unchanged ^(!REQ_PATH!^). Skipping pip install.
+    ) else (
+        echo Checking and installing packages from !REQ_PATH!...
+        call !PYTHON_EXE! -m pip install -r "!REQ_PATH!"
+        if errorlevel 1 (
+            echo.
+            echo [ERROR] Failed to install dependencies from "!REQ_PATH!".
+            pause
+            endlocal
+            exit /b 1
+        )
+        if defined NEW_HASH >"!HASH_FILE!" echo !NEW_HASH!
     )
 ) else (
     echo [INFO] No requirements.txt found. Skipping dependency install.
 )
 
-:: 6. Launch src\streamlit_app.py directly on port 8501 (single browser tab)
+:: 6. Launch Streamlit app directly on port 8501
 echo Starting Personal Finance ^& Budget Tracker on http://localhost:8501...
-%PYTHON_EXE% -m streamlit run "%APP_PATH%" --server.port 8501 %*
+call !PYTHON_EXE! -m streamlit run "!APP_PATH!" --server.port 8501 %*
 
 if errorlevel 1 (
     echo.

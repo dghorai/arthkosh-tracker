@@ -1,13 +1,12 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+from datetime import date
 import os
 from pathlib import Path
-import signal
 import sqlite3
 import time
 import streamlit as st
-from datetime import date
 
 from .budgeting_template import render_template_tab
 from .config import DEFAULT_DB_PATH, get_active_db_path, set_active_db_path
@@ -19,6 +18,16 @@ from .portfolio_summary import render_portfolio_tab
 
 DEFAULT_DB_FILE = Path(DEFAULT_DB_PATH)
 DB_EXTENSIONS = {".db", ".sqlite", ".sqlite3"}
+SAVE_AS_TYPES = [
+    "SQLite Database (*.db)",
+    "SQLite3 Database (*.sqlite3)",
+    "SQLite File (*.sqlite)",
+]
+SAVE_AS_EXT_MAP = {
+    "SQLite Database (*.db)": ".db",
+    "SQLite3 Database (*.sqlite3)": ".sqlite3",
+    "SQLite File (*.sqlite)": ".sqlite",
+}
 
 TAB_OPTIONS = [
     "Expenses Table",
@@ -46,7 +55,6 @@ def _pick_folder_via_dialog(initial_dir: Path) -> str | None:
 
             start_dir = str(initial_dir if initial_dir.exists() else Path.home())
             selected = filedialog.askdirectory(initialdir=start_dir, title="Select Database Folder")
-            # root.destroy()
             return selected or None
         finally:
             try:
@@ -65,37 +73,32 @@ def _pick_database_file_via_dialog(initial_dir: Path) -> str | None:
         from tkinter import filedialog
 
         root = tk.Tk()
-        root.withdraw()
         try:
-            root.attributes("-topmost", True)
-        except tk.TclError:
-            pass
+            root.withdraw()
+            try:
+                root.attributes("-topmost", True)
+            except tk.TclError:
+                pass
 
-        start_dir = str(initial_dir if initial_dir.exists() else Path.home())
-        selected = filedialog.askopenfilename(
-            initialdir=start_dir,
-            title="Select SQLite Database File",
-            filetypes=[
-                ("SQLite Database Files", "*.db *.sqlite *.sqlite3"),
-                ("All Files", "*.*"),
-            ],
-        )
-        root.destroy()
-        return selected or None
+            start_dir = str(initial_dir if initial_dir.exists() else Path.home())
+            selected = filedialog.askopenfilename(
+                initialdir=start_dir,
+                title="Select SQLite Database File",
+                filetypes=[
+                    ("SQLite Database Files", "*.db *.sqlite *.sqlite3"),
+                    ("All Files", "*.*"),
+                ],
+            )
+            root.destroy()
+            return selected or None
+        finally:
+            try:
+                root.update()
+                root.destroy()
+            except Exception:
+                pass
     except Exception:
         return None
-
-
-def _list_sqlite_files_in_folder(folder_path: Path) -> list[Path]:
-    """Return sorted SQLite database files inside a folder."""
-    if not folder_path.exists() or not folder_path.is_dir():
-        return []
-
-    matches: list[Path] = []
-    for entry in sorted(folder_path.iterdir(), key=lambda p: p.name.lower()):
-        if entry.is_file() and entry.suffix.lower() in DB_EXTENSIONS:
-            matches.append(entry.resolve())
-    return matches
 
 
 def _initialize_sqlite_file(target_path: Path, *, overwrite: bool = False) -> tuple[bool, str]:
@@ -115,45 +118,17 @@ def _initialize_sqlite_file(target_path: Path, *, overwrite: bool = False) -> tu
         return False, f"Could not create database file: {exc}"
 
 
-def _on_open_folder_click() -> None:
-    current_folder = st.session_state.get(
-        "existing_db_folder_input",
-        str(DEFAULT_DB_FILE.parent.resolve()),
-    )
-    picked = _pick_folder_via_dialog(Path(current_folder).expanduser())
-    if picked:
-        st.session_state["existing_db_folder_input"] = str(Path(picked).resolve())
-        st.session_state["db_dialog_warning"] = ""
-    else:
-        st.session_state["db_dialog_warning"] = (
-            "No folder selected, or native folder dialog is unavailable here."
-        )
-
-
-def _on_folder_db_select_change() -> None:
-    chosen_db = st.session_state.get("folder_db_full_path_select", "")
-    if chosen_db:
-        st.session_state["existing_db_custom_path_input"] = chosen_db
-        st.session_state["db_dialog_warning"] = ""
-
-
-def _on_browse_file_click() -> None:
+def _on_browse_file_click(db_path: Path) -> None:
     current_file = st.session_state.get("existing_db_custom_path_input", "")
-    current_folder = st.session_state.get(
-        "existing_db_folder_input",
-        str(DEFAULT_DB_FILE.parent.resolve()),
-    )
     initial_dir = (
         Path(current_file).expanduser().parent
         if current_file.strip()
-        else Path(current_folder).expanduser()
+        else db_path.parent.resolve()
     )
     picked_file = _pick_database_file_via_dialog(initial_dir)
     if picked_file:
         resolved_file = str(Path(picked_file).resolve())
         st.session_state["existing_db_custom_path_input"] = resolved_file
-        st.session_state["existing_db_folder_input"] = str(Path(resolved_file).parent)
-        st.session_state["folder_db_full_path_select"] = ""
         st.session_state["db_dialog_warning"] = ""
     else:
         st.session_state["db_dialog_warning"] = (
@@ -161,12 +136,9 @@ def _on_browse_file_click() -> None:
         )
 
 
-def _on_new_db_open_folder_click() -> None:
-    current_folder = st.session_state.get(
-        "new_db_folder_input",
-        str(DEFAULT_DB_FILE.parent.resolve()),
-    )
-    picked = _pick_folder_via_dialog(Path(current_folder).expanduser())
+def _on_dialog_browse_folder_click(fallback_dir: Path) -> None:
+    current_folder = st.session_state.get("new_db_folder_input", str(fallback_dir))
+    picked = _pick_folder_via_dialog(Path(str(current_folder).strip() or ".").expanduser())
     if picked:
         st.session_state["new_db_folder_input"] = str(Path(picked).resolve())
         st.session_state["new_db_dialog_warning"] = ""
@@ -174,6 +146,77 @@ def _on_new_db_open_folder_click() -> None:
         st.session_state["new_db_dialog_warning"] = (
             "No folder selected, or native folder dialog is unavailable here."
         )
+
+
+@st.dialog("New SQLite Database")
+def _open_new_db_folder_dialog(base_db_path: Path) -> None:
+    """Modal dialog with folder selection, file name, save as type, and action buttons."""
+    st.session_state.setdefault("new_db_folder_input", str(base_db_path.parent))
+    st.session_state.setdefault("new_db_filename", "finance_tracker_2026")
+    st.session_state.setdefault("new_db_save_as_type", SAVE_AS_TYPES[0])
+    st.session_state.setdefault("new_db_dialog_warning", "")
+
+    folder_col, browse_col = st.columns([3.5, 1.5], vertical_alignment="bottom")
+    with folder_col:
+        target_folder = st.text_input(
+            "Folder path",
+            key="new_db_folder_input",
+        )
+    with browse_col:
+        st.button(
+            "Browse...",
+            key="btn_dialog_browse_folder",
+            use_container_width=True,
+            on_click=_on_dialog_browse_folder_click,
+            args=(base_db_path.parent,),
+        )
+
+    if st.session_state.get("new_db_dialog_warning"):
+        st.warning(st.session_state["new_db_dialog_warning"])
+
+    raw_filename = st.text_input(
+        "File name",
+        key="new_db_filename",
+    )
+
+    save_as_type = st.selectbox(
+        "Save as type",
+        options=SAVE_AS_TYPES,
+        key="new_db_save_as_type",
+    )
+
+    allow_overwrite = st.checkbox(
+        "Overwrite if a file with this name already exists",
+        value=False,
+        key="new_db_overwrite",
+    )
+
+    btn_select, btn_cancel = st.columns(2)
+    with btn_select:
+        if st.button("Create", type="primary", key="btn_dialog_select_create", use_container_width=True):
+            clean_name = raw_filename.strip()
+            if not clean_name:
+                st.error("Please enter a file name for the new SQLite database.")
+                return
+
+            selected_ext = SAVE_AS_EXT_MAP.get(save_as_type, ".db")
+            candidate = Path(target_folder.strip() or ".").expanduser() / clean_name
+            if candidate.suffix.lower() not in DB_EXTENSIONS:
+                candidate = candidate.with_suffix(selected_ext)
+
+            ok, message = _initialize_sqlite_file(candidate, overwrite=allow_overwrite)
+            if ok:
+                st.session_state["new_db_dialog_warning"] = ""
+                st.session_state["new_db_created_message"] = message
+                set_active_db_path(candidate)
+                st.rerun()
+            else:
+                st.error(message)
+
+    with btn_cancel:
+        if st.button("Cancel", key="btn_dialog_cancel", use_container_width=True):
+            st.session_state["new_db_dialog_warning"] = ""
+            st.rerun()
 
 
 def _apply_startup_styles() -> None:
@@ -196,20 +239,31 @@ def _apply_startup_styles() -> None:
     )
 
 
-def _render_db_startup_screen() -> None:
+def _render_db_startup_screen(db_path: Path | str | None = DEFAULT_DB_FILE) -> None:
     """Prompt the user to select an existing SQLite database or create a new one."""
+    base_db_path = Path(db_path if db_path is not None else DEFAULT_DB_FILE).expanduser()
+    if not base_db_path.is_absolute():
+        base_db_path = base_db_path.resolve()
+
     _apply_startup_styles()
 
-    # st.title("💰 Personal Finance & Budget Tracker")
-    st.title("🏺🪙 Personal Finance & Budget Tracker")
+    header_left, header_right = st.columns([9, 1], vertical_alignment="center")
+    with header_left:
+        st.title("🏺🪙 Personal Finance & Budget Tracker")
+    with header_right:
+        if st.button(
+            "⏻ Exit",
+            key="btn_quit_startup_app",
+            use_container_width=True,
+            help="Stop Streamlit server & unlock project folder",
+        ):
+            _shutdown_app()
+
     st.caption("Select or create a SQLite database before opening the tracker.")
 
-    st.session_state.setdefault("existing_db_folder_input", str(DEFAULT_DB_FILE.parent.resolve()))
     st.session_state.setdefault("existing_db_custom_path_input", "")
-    st.session_state.setdefault("folder_db_full_path_select", "")
     st.session_state.setdefault("db_dialog_warning", "")
-    st.session_state.setdefault("new_db_folder_input", str(DEFAULT_DB_FILE.parent.resolve()))
-    st.session_state.setdefault("new_db_dialog_warning", "")
+    st.session_state.setdefault("new_db_folder_input", str(base_db_path.parent))
 
     mode = st.radio(
         "How would you like to start?",
@@ -220,41 +274,11 @@ def _render_db_startup_screen() -> None:
     if mode == "Use Existing Database":
         st.subheader("Use Existing SQLite Database")
 
-        folder_col, btn_col = st.columns([4, 1], vertical_alignment="bottom")
-        with folder_col:
-            folder_input = st.text_input(
-                "Folder path",
-                key="existing_db_folder_input",
-            )
-
-        with btn_col:
-            st.button(
-                "Open Folder",
-                key="btn_open_db_folder",
-                use_container_width=True,
-                on_click=_on_open_folder_click,
-            )
-
-        folder_obj = Path(folder_input.strip() or ".").expanduser()
-        folder_dbs = _list_sqlite_files_in_folder(folder_obj)
-
-        if folder_dbs:
-            full_paths = [str(p) for p in folder_dbs]
-            st.selectbox(
-                "Select a database file from this folder",
-                options=[""] + full_paths,
-                format_func=lambda p: "-- Choose a database file --" if p == "" else p,
-                key="folder_db_full_path_select",
-                on_change=_on_folder_db_select_change,
-            )
-        else:
-            st.caption(f"No `.db`, `.sqlite`, or `.sqlite3` files found in `{folder_obj}`.")
-
         file_col, file_btn_col = st.columns([4, 1], vertical_alignment="bottom")
         with file_col:
             custom_existing = st.text_input(
-                "Or enter an existing database file path",
-                placeholder=str(DEFAULT_DB_FILE.resolve()),
+                "Enter an existing database file path",
+                placeholder=str(base_db_path),
                 key="existing_db_custom_path_input",
             )
 
@@ -264,6 +288,7 @@ def _render_db_startup_screen() -> None:
                 key="btn_pick_db_file",
                 use_container_width=True,
                 on_click=_on_browse_file_click,
+                args=(base_db_path,),
             )
 
         if st.session_state.get("db_dialog_warning"):
@@ -272,7 +297,7 @@ def _render_db_startup_screen() -> None:
         if st.button("Open Selected Database", type="primary", key="btn_open_existing_db"):
             db_candidate = Path(custom_existing.strip()).expanduser()
             if not custom_existing.strip():
-                st.error("Please select or enter a database file path.")
+                st.error("Please enter or browse to a database file path.")
             elif not db_candidate.exists() or not db_candidate.is_file():
                 st.error(f"Database file not found: `{db_candidate}`")
             else:
@@ -282,55 +307,10 @@ def _render_db_startup_screen() -> None:
 
     else:
         st.subheader("Create New SQLite Database")
+        st.caption(f"Target folder: `{st.session_state.get('new_db_folder_input', str(base_db_path.parent))}`")
 
-        new_folder_col, new_folder_btn_col = st.columns([4, 1], vertical_alignment="bottom")
-        with new_folder_col:
-            target_folder = st.text_input(
-                "Folder path",
-                key="new_db_folder_input",
-            )
-
-        with new_folder_btn_col:
-            st.button(
-                "Open Folder",
-                key="btn_open_new_db_folder",
-                use_container_width=True,
-                on_click=_on_new_db_open_folder_click,
-            )
-
-        if st.session_state.get("new_db_dialog_warning"):
-            st.warning(st.session_state["new_db_dialog_warning"])
-
-        raw_filename = st.text_input(
-            "New database filename",
-            value="finance_tracker_2026.db",
-            help="`.db` will be appended automatically if you omit a SQLite extension.",
-            key="new_db_filename",
-        )
-        allow_overwrite = st.checkbox(
-            "Overwrite if a file with this name already exists",
-            value=False,
-            key="new_db_overwrite",
-        )
-
-        if st.button("Create and Open Database", type="primary", key="btn_create_new_db"):
-            clean_name = raw_filename.strip()
-            if not clean_name:
-                st.error("Please enter a filename for the new SQLite database.")
-                return
-
-            candidate = Path(target_folder.strip() or ".").expanduser() / clean_name
-            if candidate.suffix.lower() not in DB_EXTENSIONS:
-                candidate = candidate.with_suffix(".db")
-
-            ok, message = _initialize_sqlite_file(candidate, overwrite=allow_overwrite)
-            if ok:
-                st.success(message)
-                set_active_db_path(candidate)
-                st.session_state["new_db_dialog_warning"] = ""
-                st.rerun()
-            else:
-                st.error(message)
+        if st.button("Create New File", type="primary", key="btn_open_new_db_dialog"):
+            _open_new_db_folder_dialog(base_db_path)
 
 
 def _apply_tab_line_button_styles() -> None:
@@ -431,7 +411,7 @@ def _apply_tab_line_button_styles() -> None:
             display: flex !important;
             align-items: center !important;
         }
-        
+
         /* Far-right Quit button */
         div[data-testid="stHorizontalBlock"]:has(
             div[data-testid="stRadio"]
@@ -515,7 +495,7 @@ def main() -> None:
     )
 
     if not st.session_state.get("active_db_path"):
-        _render_db_startup_screen()
+        _render_db_startup_screen(db_path=DEFAULT_DB_FILE)
         return
 
     db_path = str(get_active_db_path())
@@ -578,17 +558,17 @@ def main() -> None:
             label_visibility="collapsed",
             key="main_nav_tab_buttons",
         )
-    
+
     with nav_quit:
         if st.button("⏻ Exit", key="btn_quit_app", help="Stop Streamlit server & unlock project folder"):
             _shutdown_app()
 
     # Selected page
     if active_tab == "Expenses Table":
-        render_table_tab(key_prefix="table_tab")
+        render_table_tab(key_prefix="table_tab", db_path=Path(db_path))
 
     elif active_tab == "Dashboard":
-        render_dashboard_tab(key_prefix="dash_tab")
+        render_dashboard_tab(key_prefix="dash_tab", db_path=Path(db_path))
 
     elif active_tab == "Portfolio Summary":
         render_portfolio_tab(
@@ -597,7 +577,7 @@ def main() -> None:
         )
 
     elif active_tab == "Investments":
-        render_investments_tab(db_path)
+        render_investments_tab(key_prefix="investments_tab", db_path=db_path)
 
     elif active_tab == "Budgeting Template":
         render_template_tab(
@@ -617,7 +597,6 @@ def _shutdown_app() -> None:
     st.session_state.clear()
     st.toast("Shutting down server and releasing files...", icon="🛑")
     time.sleep(0.5)
-    # os.kill(os.getpid(), signal.SIGTERM)
     os._exit(0)
 
 
@@ -627,7 +606,6 @@ def _get_current_fy(today: date | None = None) -> str:
     start_year = current_date.year if current_date.month >= 4 else current_date.year - 1
     end_year_short = (start_year + 1) % 100
     return f"FY {start_year}-{end_year_short:02d}"
-
 
 
 if __name__ == "__main__":

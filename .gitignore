@@ -223,6 +223,7 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Others
+.launcher_state/
 .venv/
 artifacts/*.db
 artifacts/*.sqlite*
